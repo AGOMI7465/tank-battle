@@ -370,18 +370,18 @@ const game = {
   particles: [],
   powerups: [],
   score: 0,
-  lives: 3,
+  lives: 5,
   level: 0,
-  totalEnemies: 20,
+  totalEnemies: 8,
   enemiesSpawned: 0,
   enemiesKilled: 0,
-  maxEnemiesOnScreen: 4,
+  maxEnemiesOnScreen: 2,
   running: false,
   paused: false,
   gameOver: false,
   victory: false,
   spawnTimer: 0,
-  spawnInterval: 180, // frames between spawns
+  spawnInterval: 300, // frames between spawns (slower for easier level 1)
   invincibleTimer: 0,
   baseAlive: true,
   shakeTimer: 0,
@@ -866,8 +866,8 @@ function updateEnemyAI(enemy) {
   // Move
   enemy.move(enemy.dir, game.map, [...game.enemies, game.player].filter(Boolean));
 
-  // Shoot occasionally
-  if (Math.random() < 0.02) {
+  // Shoot occasionally (further reduced for level 1)
+  if (Math.random() < 0.005) {
     const newBullets = enemy.shoot();
     if (newBullets) game.bullets.push(...newBullets);
   }
@@ -877,8 +877,8 @@ function updateEnemyAI(enemy) {
     const dx = game.player.x - enemy.x;
     const dy = game.player.y - enemy.y;
 
-    // Face toward player sometimes
-    if (Math.random() < 0.03) {
+    // Face toward player sometimes (further reduced for level 1)
+    if (Math.random() < 0.01) {
       if (Math.abs(dx) > Math.abs(dy)) {
         enemy.dir = dx > 0 ? DIR.RIGHT : DIR.LEFT;
       } else {
@@ -893,7 +893,7 @@ function updateEnemyAI(enemy) {
       (enemy.dir === DIR.LEFT && Math.abs(dy) < CELL/2 && dx < 0) ||
       (enemy.dir === DIR.RIGHT && Math.abs(dy) < CELL/2 && dx > 0);
 
-    if (aligned && Math.random() < 0.08) {
+    if (aligned && Math.random() < 0.02) {
       const newBullets = enemy.shoot();
       if (newBullets) game.bullets.push(...newBullets);
     }
@@ -1055,7 +1055,8 @@ function nextLevel() {
   } else {
     game.map = [...MAPS[game.level]];
   }
-  game.totalEnemies = 20 + game.level * 2;
+  game.totalEnemies = 8 + game.level * 2;
+  game.maxEnemiesOnScreen = 2 + Math.floor(game.level / 2);
   game.enemiesSpawned = 0;
   game.enemiesKilled = 0;
   game.enemies = [];
@@ -1460,11 +1461,12 @@ game.start = function() {
   // Reset state
   game.level = 0;
   game.score = 0;
-  game.lives = 3;
+  game.lives = 5;
   game.map = [...MAPS[0]];
-  game.totalEnemies = 20;
+  game.totalEnemies = 8;
   game.enemiesSpawned = 0;
   game.enemiesKilled = 0;
+  game.maxEnemiesOnScreen = 2;
   game.enemies = [];
   game.bullets = [];
   game.particles = [];
