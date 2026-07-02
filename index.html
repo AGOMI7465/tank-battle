@@ -232,6 +232,66 @@ const CELL = 40;
 canvas.width = COLS * CELL;
 canvas.height = ROWS * CELL;
 
+// ---- Offscreen canvas for map caching ----
+const mapCanvas = document.createElement('canvas');
+mapCanvas.width = canvas.width;
+mapCanvas.height = canvas.height;
+const mapCtx = mapCanvas.getContext('2d');
+let mapDirty = true; // Redraw map when dirty
+
+// Pre-render tile textures for speed
+const tileCache = {};
+function getTileCanvas(tile, w, h) {
+  const key = `${tile}_${w}_${h}`;
+  if (tileCache[key]) return tileCache[key];
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const tctx = c.getContext('2d');
+  switch (tile) {
+    case TILE.BRICK: drawBrickTo(tctx, 0, 0, w, h); break;
+    case TILE.STEEL: drawSteelTo(tctx, 0, 0, w, h); break;
+    case TILE.WATER: drawWaterTo(tctx, 0, 0, w, h); break;
+    case TILE.TREE:  drawTreeTo(tctx, 0, 0, w, h); break;
+    case TILE.BASE:  drawBaseTo(tctx, 0, 0, w, h); break;
+  }
+  tileCache[key] = c;
+  return c;
+}
+
+function renderMapTile(row, col) {
+  const tile = game.map[row * COLS + col];
+  const x = col * CELL, y = row * CELL;
+  mapCtx.clearRect(x, y, CELL, CELL);
+  if (tile === TILE.EMPTY) return;
+  mapCtx.drawImage(getTileCanvas(tile, CELL, CELL), x, y);
+}
+
+function renderFullMap() {
+  mapCtx.clearRect(0, 0, mapCanvas.width, mapCanvas.height);
+  for (let row = 0; row < ROWS; row++) {
+    for (let col = 0; col < COLS; col++) {
+      const tile = game.map[row * COLS + col];
+      if (tile === TILE.EMPTY) continue;
+      if (tile === TILE.WATER) {
+        // Water is animated, just draw dark background here (waves drawn live)
+        mapCtx.fillStyle = '#1a3a5c';
+        mapCtx.fillRect(col * CELL, row * CELL, CELL, CELL);
+        continue;
+      }
+      if (tile === TILE.TREE) {
+        // Only tree background (ground) — foliage drawn live for camouflage
+        mapCtx.fillStyle = '#1a3a1a';
+        mapCtx.fillRect(col * CELL, row * CELL, CELL, CELL);
+        continue;
+      }
+      mapCtx.drawImage(getTileCanvas(tile, CELL, CELL), col * CELL, row * CELL);
+    }
+  }
+  mapDirty = false;
+}
+
+function markMapDirty() { mapDirty = true; }
+
 // ---- DOM refs ----
 const elScore = document.getElementById('score');
 const elLives = document.getElementById('lives');
@@ -384,22 +444,26 @@ class Tank {
 
   collidesWithWalls(map) {
     const b = this.getBounds();
+    // Inline the 4-corner collision check to avoid allocations
+    const c0c = Math.floor(b.left / CELL), c0r = Math.floor(b.top / CELL);
+    const c1c = Math.floor((b.right - 1) / CELL), c1r = Math.floor(b.top / CELL);
+    const c2c = Math.floor(b.left / CELL), c2r = Math.floor((b.bottom - 1) / CELL);
+    const c3c = Math.floor((b.right - 1) / CELL), c3r = Math.floor((b.bottom - 1) / CELL);
 
-    // Check all 4 corners against map grid
-    const corners = [
-      { col: Math.floor(b.left / CELL), row: Math.floor(b.top / CELL) },
-      { col: Math.floor((b.right - 1) / CELL), row: Math.floor(b.top / CELL) },
-      { col: Math.floor(b.left / CELL), row: Math.floor((b.bottom - 1) / CELL) },
-      { col: Math.floor((b.right - 1) / CELL), row: Math.floor((b.bottom - 1) / CELL) },
-    ];
+    if (c0c < 0 || c0c >= COLS || c0r < 0 || c0r >= ROWS) return true;
+    if (c1c < 0 || c1c >= COLS || c1r < 0 || c1r >= ROWS) return true;
+    if (c2c < 0 || c2c >= COLS || c2r < 0 || c2r >= ROWS) return true;
+    if (c3c < 0 || c3c >= COLS || c3r < 0 || c3r >= ROWS) return true;
 
-    for (const c of corners) {
-      if (c.col < 0 || c.col >= COLS || c.row < 0 || c.row >= ROWS) return true;
-      const tile = map[c.row * COLS + c.col];
-      if (tile === TILE.BRICK || tile === TILE.STEEL || tile === TILE.BASE || tile === TILE.WATER) {
-        return true;
-      }
-    }
+    const t0 = map[c0r * COLS + c0c];
+    const t1 = map[c1r * COLS + c1c];
+    const t2 = map[c2r * COLS + c2c];
+    const t3 = map[c3r * COLS + c3c];
+    if (t0 === TILE.BRICK || t0 === TILE.STEEL || t0 === TILE.BASE || t0 === TILE.WATER) return true;
+    if (t1 === TILE.BRICK || t1 === TILE.STEEL || t1 === TILE.BASE || t1 === TILE.WATER) return true;
+    if (t2 === TILE.BRICK || t2 === TILE.STEEL || t2 === TILE.BASE || t2 === TILE.WATER) return true;
+    if (t3 === TILE.BRICK || t3 === TILE.STEEL || t3 === TILE.BASE || t3 === TILE.WATER) return true;
+
     return false;
   }
 
@@ -593,6 +657,7 @@ class Bullet {
     if (tile === TILE.BRICK) {
       // Destroy brick
       map[row * COLS + col] = TILE.EMPTY;
+      renderMapTile(row, col);
       game.spawnParticles(col * CELL + CELL / 2, row * CELL + CELL / 2, '#c84');
       this.alive = false;
       return true;
@@ -607,6 +672,7 @@ class Bullet {
     if (tile === TILE.BASE) {
       map[row * COLS + col] = TILE.EMPTY;
       game.baseAlive = false;
+      renderMapTile(row, col);
       game.spawnParticles(col * CELL + CELL / 2, row * CELL + CELL / 2, '#f44', 20);
       game.shakeTimer = 30;
       game.shakeIntensity = 8;
@@ -635,7 +701,7 @@ class Bullet {
 }
 
 // ---- Particle Effects ----
-function spawnParticles(x, y, color, count = 8) {
+game.spawnParticles = function(x, y, color, count = 8) {
   for (let i = 0; i < count; i++) {
     const angle = Math.random() * Math.PI * 2;
     const speed = 1 + Math.random() * 3;
@@ -649,7 +715,7 @@ function spawnParticles(x, y, color, count = 8) {
       size: 1 + Math.random() * 2,
     });
   }
-}
+};
 
 function updateParticles() {
   for (let i = game.particles.length - 1; i >= 0; i--) {
@@ -887,56 +953,54 @@ function checkBulletTankCollisions() {
   for (const bullet of game.bullets) {
     if (!bullet.alive) continue;
 
-    const tanks = bullet.isPlayer ? game.enemies : (game.player && game.player.flashTimer <= 0 ? [game.player] : []);
-
-    for (const tank of tanks) {
-      if (bullet.collidesWith ? bullet.collidesWith(tank) : checkCollision(bullet, tank)) {
-        bullet.alive = false;
-        tank.hp--;
-
-        if (tank.isPlayer) {
-          spawnParticles(tank.x, tank.y, '#ff0', 10);
-          game.shakeTimer = 10;
-          game.shakeIntensity = 4;
-          game.lives--;
-          if (game.lives <= 0) {
-            gameOver('defeat');
-          } else {
-            // Respawn player
-            respawnPlayer();
-          }
-        } else {
-          if (tank.hp <= 0) {
-            spawnParticles(tank.x, tank.y, tank.color, 12);
-            const idx = game.enemies.indexOf(tank);
-            if (idx >= 0) game.enemies.splice(idx, 1);
-            game.enemiesKilled++;
-            game.score += (tank.maxHp * 100);
-
-            // Chance to spawn powerup at destroyed tank position
-            const col = Math.floor(tank.x / CELL);
-            const row = Math.floor(tank.y / CELL);
-            spawnPowerup(col, row);
-
-            updateUI();
-
-            if (game.enemiesKilled >= game.totalEnemies) {
-              gameOver('victory');
-            }
-          } else {
-            spawnParticles(tank.x, tank.y, '#fff', 4);
-          }
+    if (bullet.isPlayer) {
+      for (const tank of game.enemies) {
+        if (bulletHitTank(bullet, tank)) {
+          bullet.alive = false;
+          damageEnemy(tank);
+          break;
         }
-        break;
+      }
+    } else if (game.player && game.player.flashTimer <= 0) {
+      if (bulletHitTank(bullet, game.player)) {
+        bullet.alive = false;
+        damagePlayer();
       }
     }
   }
 }
 
-function checkCollision(bullet, tank) {
+function bulletHitTank(bullet, tank) {
   const b = bullet.getBounds();
   const t = tank.getBounds();
   return !(b.right < t.left || b.left > t.right || b.bottom < t.top || b.top > t.bottom);
+}
+
+function damageEnemy(tank) {
+  tank.hp--;
+  if (tank.hp <= 0) {
+    game.spawnParticles(tank.x, tank.y, tank.color, 12);
+    const idx = game.enemies.indexOf(tank);
+    if (idx >= 0) game.enemies.splice(idx, 1);
+    game.enemiesKilled++;
+    game.score += (tank.maxHp * 100);
+    spawnPowerup(Math.floor(tank.x / CELL), Math.floor(tank.y / CELL));
+    if (game.enemiesKilled >= game.totalEnemies) gameOver('victory');
+  } else {
+    game.spawnParticles(tank.x, tank.y, '#fff', 4);
+  }
+}
+
+function damagePlayer() {
+  game.spawnParticles(game.player.x, game.player.y, '#ff0', 10);
+  game.shakeTimer = 10;
+  game.shakeIntensity = 4;
+  game.lives--;
+  if (game.lives <= 0) {
+    gameOver('defeat');
+  } else {
+    respawnPlayer();
+  }
 }
 
 function checkBulletBulletCollisions() {
@@ -950,7 +1014,7 @@ function checkBulletBulletCollisions() {
         if (Math.sqrt(dx * dx + dy * dy) < 6) {
           a.alive = false;
           b.alive = false;
-          spawnParticles((a.x + b.x) / 2, (a.y + b.y) / 2, '#fff', 5);
+          game.spawnParticles((a.x + b.x) / 2, (a.y + b.y) / 2, '#fff', 5);
         }
       }
     }
@@ -962,7 +1026,7 @@ function respawnPlayer() {
   const sy = (ROWS - 1) * CELL + CELL / 2;
 
   game.player = new Tank(sx, sy, DIR.UP, '#4c4', 2, 1, true);
-  game.player.flashTimer = 120; // 2 seconds invincibility
+  game.player.flashTimer = 120;
   game.player.powerLevel = 0;
   game.player.powerTimer = 0;
   elPowerup.classList.remove('active');
@@ -1003,6 +1067,8 @@ function nextLevel() {
   game.victory = false;
   game.gameOver = false;
   respawnPlayer();
+  markMapDirty();
+  _lastScore = _lastLives = _lastLevel = _lastEnemies = -1;
   game.running = true;
   updateUI();
 }
@@ -1043,201 +1109,124 @@ function generateRandomMap() {
   return map;
 }
 
+let _lastScore = -1, _lastLives = -1, _lastLevel = -1, _lastEnemies = -1;
 function updateUI() {
-  elScore.textContent = game.score;
-  elLives.textContent = game.lives;
-  elLevel.textContent = game.level + 1;
-  elEnemies.textContent = game.totalEnemies - game.enemiesKilled;
+  if (game.score !== _lastScore) { elScore.textContent = game.score; _lastScore = game.score; }
+  if (game.lives !== _lastLives) { elLives.textContent = game.lives; _lastLives = game.lives; }
+  if (game.level !== _lastLevel) { elLevel.textContent = game.level + 1; _lastLevel = game.level; }
+  const enemyCount = game.totalEnemies - game.enemiesKilled;
+  if (enemyCount !== _lastEnemies) { elEnemies.textContent = enemyCount; _lastEnemies = enemyCount; }
 }
 
-// ---- Drawing ----
-function drawMap() {
-  for (let row = 0; row < ROWS; row++) {
-    for (let col = 0; col < COLS; col++) {
-      const tile = game.map[row * COLS + col];
-      const x = col * CELL;
-      const y = row * CELL;
-
-      switch (tile) {
-        case TILE.BRICK:
-          drawBrick(x, y);
-          break;
-        case TILE.STEEL:
-          drawSteel(x, y);
-          break;
-        case TILE.BASE:
-          drawBase(x, y);
-          break;
-        case TILE.WATER:
-          drawWater(x, y);
-          break;
-        case TILE.TREE:
-          drawTree(x, y);
-          break;
-      }
-    }
-  }
-
-  // Redraw trees on top (after tanks) for camouflage effect
-  for (let row = 0; row < ROWS; row++) {
-    for (let col = 0; col < COLS; col++) {
-      const tile = game.map[row * COLS + col];
-      if (tile === TILE.TREE) {
-        drawTree(col * CELL, row * CELL, true);
-      }
-    }
-  }
+// ---- Drawing Functions (work with any context) ----
+function drawBrickTo(context, x, y, w, h) {
+  context.fillStyle = '#b5651d';
+  context.fillRect(x, y, w, h);
+  context.strokeStyle = '#8b4513';
+  context.lineWidth = 1;
+  context.strokeRect(x, y, w, h);
+  context.fillStyle = '#c9732e';
+  const hw = w / 2, hh = h / 2;
+  context.fillRect(x + 2, y + 2, hw - 3, hh - 3);
+  context.fillRect(x + hw + 1, y + hh + 1, hw - 3, hh - 3);
+  context.fillRect(x + hw + 1, y + 2, hw - 3, hh - 3);
+  context.fillRect(x + 2, y + hh + 1, hw - 3, hh - 3);
 }
 
-function drawBrick(x, y) {
-  ctx.fillStyle = '#b5651d';
-  ctx.fillRect(x, y, CELL, CELL);
-  ctx.strokeStyle = '#8b4513';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(x, y, CELL, CELL);
-
-  // Brick pattern
-  ctx.fillStyle = '#c9732e';
-  ctx.fillRect(x + 2, y + 2, CELL/2 - 3, CELL/2 - 3);
-  ctx.fillRect(x + CELL/2 + 1, y + CELL/2 + 1, CELL/2 - 3, CELL/2 - 3);
-  ctx.fillRect(x + CELL/2 + 1, y + 2, CELL/2 - 3, CELL/2 - 3);
-  ctx.fillRect(x + 2, y + CELL/2 + 1, CELL/2 - 3, CELL/2 - 3);
-}
-
-function drawSteel(x, y) {
-  ctx.fillStyle = '#888';
-  ctx.fillRect(x, y, CELL, CELL);
-
-  const grad = ctx.createLinearGradient(x, y, x + CELL, y + CELL);
+function drawSteelTo(context, x, y, w, h) {
+  context.fillStyle = '#888';
+  context.fillRect(x, y, w, h);
+  const grad = context.createLinearGradient(x, y, x + w, y + h);
   grad.addColorStop(0, '#aaa');
   grad.addColorStop(0.5, '#777');
   grad.addColorStop(1, '#555');
-  ctx.fillStyle = grad;
-  ctx.fillRect(x + 2, y + 2, CELL - 4, CELL - 4);
-
-  // Rivets
-  ctx.fillStyle = '#444';
-  [
-    [x+4, y+4], [x+CELL-8, y+4],
-    [x+4, y+CELL-8], [x+CELL-8, y+CELL-8]
-  ].forEach(([rx, ry]) => {
-    ctx.beginPath();
-    ctx.arc(rx, ry, 2, 0, Math.PI * 2);
-    ctx.fill();
+  context.fillStyle = grad;
+  context.fillRect(x + 2, y + 2, w - 4, h - 4);
+  context.fillStyle = '#444';
+  const r = 2;
+  [[x+4, y+4], [x+w-8, y+4], [x+4, y+h-8], [x+w-8, y+h-8]].forEach(([rx, ry]) => {
+    context.beginPath();
+    context.arc(rx, ry, r, 0, Math.PI * 2);
+    context.fill();
   });
 }
 
-function drawBase(x, y) {
-  // Base/Eagle
-  ctx.fillStyle = '#333';
-  ctx.fillRect(x, y, CELL, CELL);
-
-  // Eagle shape
-  ctx.fillStyle = '#ffcc00';
-  const cx = x + CELL/2;
-  const cy = y + CELL/2;
-
-  // Body
-  ctx.beginPath();
-  ctx.moveTo(cx, cy - 12);
-  ctx.lineTo(cx + 10, cy + 8);
-  ctx.lineTo(cx + 4, cy + 8);
-  ctx.lineTo(cx + 4, cy + 14);
-  ctx.lineTo(cx - 4, cy + 14);
-  ctx.lineTo(cx - 4, cy + 8);
-  ctx.lineTo(cx - 10, cy + 8);
-  ctx.closePath();
-  ctx.fill();
-
-  // Head
-  ctx.fillStyle = '#fff';
-  ctx.beginPath();
-  ctx.arc(cx, cy - 8, 5, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Eyes
-  ctx.fillStyle = '#000';
-  ctx.beginPath();
-  ctx.arc(cx - 2, cy - 9, 1.5, 0, Math.PI * 2);
-  ctx.arc(cx + 2, cy - 9, 1.5, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Beak
-  ctx.fillStyle = '#f80';
-  ctx.beginPath();
-  ctx.moveTo(cx, cy - 5);
-  ctx.lineTo(cx - 3, cy - 2);
-  ctx.lineTo(cx + 3, cy - 2);
-  ctx.closePath();
-  ctx.fill();
+function drawBaseTo(context, x, y, w, h) {
+  context.fillStyle = '#333';
+  context.fillRect(x, y, w, h);
+  const cx = x + w/2, cy = y + h/2;
+  context.fillStyle = '#ffcc00';
+  context.beginPath();
+  context.moveTo(cx, cy - 12);
+  context.lineTo(cx + 10, cy + 8);
+  context.lineTo(cx + 4, cy + 8);
+  context.lineTo(cx + 4, cy + 14);
+  context.lineTo(cx - 4, cy + 14);
+  context.lineTo(cx - 4, cy + 8);
+  context.lineTo(cx - 10, cy + 8);
+  context.closePath();
+  context.fill();
+  context.fillStyle = '#fff';
+  context.beginPath();
+  context.arc(cx, cy - 8, 5, 0, Math.PI * 2);
+  context.fill();
+  context.fillStyle = '#000';
+  context.beginPath();
+  context.arc(cx - 2, cy - 9, 1.5, 0, Math.PI * 2);
+  context.arc(cx + 2, cy - 9, 1.5, 0, Math.PI * 2);
+  context.fill();
+  context.fillStyle = '#f80';
+  context.beginPath();
+  context.moveTo(cx, cy - 5);
+  context.lineTo(cx - 3, cy - 2);
+  context.lineTo(cx + 3, cy - 2);
+  context.closePath();
+  context.fill();
 }
 
-function drawWater(x, y) {
-  ctx.fillStyle = '#1a3a5c';
-  ctx.fillRect(x, y, CELL, CELL);
-
-  // Wave animation
-  const t = game.frameCount * 0.05;
-  ctx.strokeStyle = '#2a6a9c';
-  ctx.lineWidth = 1.5;
-  for (let wy = y + 4; wy < y + CELL; wy += 8) {
-    ctx.beginPath();
-    for (let wx = x; wx <= x + CELL; wx += 2) {
-      const wy2 = wy + Math.sin((wx + t * 10) * 0.3) * 2;
-      if (wx === x) ctx.moveTo(wx, wy2);
-      else ctx.lineTo(wx, wy2);
+function drawWaterTo(context, x, y, w, h) {
+  context.fillStyle = '#1a3a5c';
+  context.fillRect(x, y, w, h);
+  context.strokeStyle = '#2a6a9c';
+  context.lineWidth = 1.5;
+  for (let wy = y + 4; wy < y + h; wy += 8) {
+    context.beginPath();
+    for (let wx = x; wx <= x + w; wx += 2) {
+      const wy2 = wy + Math.sin((wx + game.frameCount * 0.5) * 0.3) * 2;
+      if (wx === x) context.moveTo(wx, wy2);
+      else context.lineTo(wx, wy2);
     }
-    ctx.stroke();
+    context.stroke();
   }
 }
 
-function drawTree(x, y, onTop = false) {
-  if (!onTop) {
-    ctx.fillStyle = '#1a3a1a';
-    ctx.fillRect(x, y, CELL, CELL);
-  }
-
-  // Tree trunk
-  ctx.fillStyle = '#5a3a1a';
-  ctx.fillRect(x + CELL/2 - 3, y + CELL/2, 6, CELL/2);
-
-  // Foliage
-  ctx.fillStyle = '#2a5a2a';
-  ctx.beginPath();
-  ctx.arc(x + CELL/2 - 6, y + CELL/2 - 4, 10, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(x + CELL/2 + 6, y + CELL/2 - 2, 9, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(x + CELL/2, y + CELL/2 - 8, 8, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = '#3a7a3a';
-  ctx.beginPath();
-  ctx.arc(x + CELL/2 - 3, y + CELL/2 - 7, 5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(x + CELL/2 + 5, y + CELL/2 - 5, 4, 0, Math.PI * 2);
-  ctx.fill();
+function drawTreeTo(context, x, y, w, h) {
+  context.fillStyle = '#1a3a1a';
+  context.fillRect(x, y, w, h);
+  context.fillStyle = '#5a3a1a';
+  context.fillRect(x + w/2 - 3, y + h/2, 6, h/2);
+  const cx = x + w/2, cy = y + h/2;
+  context.fillStyle = '#2a5a2a';
+  context.beginPath(); context.arc(cx - 6, cy - 4, 10, 0, Math.PI * 2); context.fill();
+  context.beginPath(); context.arc(cx + 6, cy - 2, 9, 0, Math.PI * 2); context.fill();
+  context.beginPath(); context.arc(cx, cy - 8, 8, 0, Math.PI * 2); context.fill();
+  context.fillStyle = '#3a7a3a';
+  context.beginPath(); context.arc(cx - 3, cy - 7, 5, 0, Math.PI * 2); context.fill();
+  context.beginPath(); context.arc(cx + 5, cy - 5, 4, 0, Math.PI * 2); context.fill();
 }
 
-function drawHUD() {
-  // Draw grid lines (faint)
-  ctx.strokeStyle = 'rgba(255,255,255,0.03)';
-  ctx.lineWidth = 0.5;
-  for (let x = 0; x <= canvas.width; x += CELL) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, canvas.height);
-    ctx.stroke();
-  }
-  for (let y = 0; y <= canvas.height; y += CELL) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(canvas.width, y);
-    ctx.stroke();
-  }
+function drawTreeOverlayTo(context, x, y) {
+  // Only draw the foliage (no background) for the on-top pass
+  const cx = x + CELL/2, cy = y + CELL/2;
+  context.fillStyle = '#5a3a1a';
+  context.fillRect(cx - 3, cy, 6, CELL/2);
+  context.fillStyle = '#2a5a2a';
+  context.beginPath(); context.arc(cx - 6, cy - 4, 10, 0, Math.PI * 2); context.fill();
+  context.beginPath(); context.arc(cx + 6, cy - 2, 9, 0, Math.PI * 2); context.fill();
+  context.beginPath(); context.arc(cx, cy - 8, 8, 0, Math.PI * 2); context.fill();
+  context.fillStyle = '#3a7a3a';
+  context.beginPath(); context.arc(cx - 3, cy - 7, 5, 0, Math.PI * 2); context.fill();
+  context.beginPath(); context.arc(cx + 5, cy - 5, 4, 0, Math.PI * 2); context.fill();
 }
 
 function drawOverlay() {
@@ -1373,8 +1362,34 @@ function draw() {
     ctx.translate(sx, sy);
   }
 
-  drawHUD();
-  drawMap();
+  // Draw cached map (only redrawn when tiles change)
+  if (mapDirty) renderFullMap();
+  ctx.drawImage(mapCanvas, 0, 0);
+
+  // Draw animated water tiles live
+  for (let row = 0; row < ROWS; row++) {
+    for (let col = 0; col < COLS; col++) {
+      if (game.map[row * COLS + col] === TILE.WATER) {
+        drawWaterTo(ctx, col * CELL, row * CELL, CELL, CELL);
+      }
+    }
+  }
+
+  // Draw grid lines (subtle)
+  ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+  ctx.lineWidth = 0.5;
+  for (let x = 0; x <= canvas.width; x += CELL) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, canvas.height);
+    ctx.stroke();
+  }
+  for (let y = 0; y <= canvas.height; y += CELL) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(canvas.width, y);
+    ctx.stroke();
+  }
 
   // Draw powerups (under tanks)
   drawPowerups(ctx);
@@ -1395,12 +1410,14 @@ function draw() {
   // Draw particles
   drawParticles(ctx);
 
-  // Draw trees on top
+  // Draw trees on top (camouflage over tanks — use overlay pass from map canvas)
+  // The tree overlay is already baked into mapCanvas, but we need live overlay
+  // since tanks move under trees. Draw only foreground tree parts.
   for (let row = 0; row < ROWS; row++) {
     for (let col = 0; col < COLS; col++) {
       const tile = game.map[row * COLS + col];
       if (tile === TILE.TREE) {
-        drawTree(col * CELL, row * CELL, true);
+        drawTreeOverlayTo(ctx, col * CELL, row * CELL);
       }
     }
   }
@@ -1462,6 +1479,8 @@ game.start = function() {
   game.frameCount = 0;
 
   respawnPlayer();
+  markMapDirty();
+  _lastScore = _lastLives = _lastLevel = _lastEnemies = -1;
   updateUI();
 
   btnStart.style.display = 'none';
